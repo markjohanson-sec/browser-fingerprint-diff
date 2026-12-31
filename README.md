@@ -2,6 +2,8 @@
 
 Changing your IP address does not change your browser. This page shows what a browser reveals to every site it opens, then compares two browsers signal by signal.
 
+**[Try it in your browser](https://markjohanson-sec.github.io/browser-fingerprint-diff/)**
+
 One HTML file. No dependencies, no build step, no server.
 
 ## Why
@@ -30,19 +32,24 @@ Timezone, fonts, exact browser version, memory and graphics hardware were the sa
 
 ## Results: does switching browsers on Windows help?
 
-Same Windows 11 laptop, page opened as a local file.
+Same Windows 11 laptop. The first three comparisons used the page as a local file. The last one compared the local file in a normal window with the live site in a private window.
 
 | Comparison | Signals that matched |
 |---|---|
 | Chrome and Edge | 25 of 28 |
 | Chrome and Firefox | 15 of 28 |
 | Firefox and a Firefox private window | 22 of 24 |
+| Firefox, local file and live site in a private window | 22 of 25 |
 
 - **Edge** changed the user agent, the exact browser version and one font: Edge also exposed Roboto. Canvas, audio, WebGL limits and every core signal matched Chrome.
 - **Firefox** did not expose memory, architecture, OS version or exact browser version. It reported 5 touch points where Chrome reported 10, and sRGB without HDR where Chrome reported P3 with HDR. Timezone, languages, CPU threads, screen size and fonts still matched.
 - **A Firefox private window** changed the font list and turned on Global Privacy Control. Nothing else moved.
 
-These runs used a local file. Browsers can treat a local file differently from a website, so canvas protection in Firefox may be stronger on a real site than these numbers show.
+### In these runs, Firefox changed the canvas file but not the pixels
+
+As a local file, the canvas image hash was identical in normal and private Firefox windows. On the live site it changed, so testing from a local file hides that protection.
+
+The raw pixels did not change. The page hashes the canvas twice: once as the PNG a site can export, and once as the pixels behind it. Only the PNG hash moved. A script that hashes the exported file gets a new value, while a script that reads the pixels gets the same one.
 
 ## Baseline: two different machines
 
@@ -50,9 +57,9 @@ Chrome on the Arch laptop and Chrome on the Windows laptop matched on 11 of 22 c
 
 ## Use
 
-1. Open `index.html` in the first browser.
+1. Open the [live page](https://markjohanson-sec.github.io/browser-fingerprint-diff/), or `index.html`, in the first browser.
 2. Name the result and select **Save full JSON**.
-3. Open `index.html` in the second browser.
+3. Open the same page in the second browser.
 4. Load the saved JSON under **Compare**.
 
 Load two files to compare two saved results from any machine.
@@ -72,7 +79,7 @@ Load two files to compare two saved results from any machine.
 
 ## Privacy
 
-- The page sends nothing. Its Content-Security-Policy sets `default-src 'none'`, which blocks network requests.
+- The page sends nothing. Its Content-Security-Policy sets `default-src 'none'`, which blocks network requests. The live copy is hosted on GitHub Pages, so GitHub sees the visit itself, as with any website.
 - It stores nothing: no cookies and no local storage.
 - A full JSON export is a fingerprint. Do not commit or post one. The redacted export removes the hashes, both IDs, the graphics strings and the font list.
 - Imported files are untrusted input. They are size limited, checked, and rendered as text only.
@@ -87,8 +94,8 @@ Load two files to compare two saved results from any machine.
 - "Canvas repeats exactly" catches noise added on every read. It does not catch noise that stays fixed for a whole session.
 - The font check can report a substitute. On Linux, a lookalike mapped to Calibri shows up as Calibri.
 - SHA-256 needs a secure context: a local file, `https://` or `localhost`.
-
-- The results above were recorded with 28 signals. Version 1.2.0 added the canvas pixel hash, so new runs count up to 29.
+- Local files can behave differently from websites. Use the live page when you test a browser's own protections.
+- Most results above were recorded with 28 signals. Version 1.2.0 added the canvas pixel hash, so newer runs count up to 29.
 
 ## Credit
 
