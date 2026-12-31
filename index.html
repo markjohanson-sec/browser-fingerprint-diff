@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<!--
+  browser-fingerprint-diff
+
+  Purpose:      Show what a browser reveals to any page it opens, then compare
+                two browsers signal by signal.
+  Safety:       Nothing leaves the page. The Content-Security-Policy below blocks
+                all network requests from this file, including fetch, images and
+                WebSockets. No cookies, no localStorage.
+  Usage:        Open index.html in a browser. Save the result as JSON, open the
+                page in a second browser, and load that JSON under "Compare".
+  Settings:     FONT_CANDIDATES and SIGNALS, near the top of the script.
+  Output:       On-screen report, plus an optional JSON file you download.
+  Requirements: A current browser. SHA-256 needs a secure context: file://,
+                https:// or localhost.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- default-src 'none' is what enforces the "nothing leaves the page" claim. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>What your browser reveals</title>
+<style>
+  /* Colors: light first, dark override below. */
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f5f7; --panel: #ffffff; --ink: #17212b; --muted: #55636f;
+    --line: #d3dae0; --accent: #0b5c8a; --on-accent: #ffffff;
+    --same: #8a3b12; --diff: #17683f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11181e; --panel: #1a232b; --ink: #e6ecf1; --muted: #9fadb9;
+      --line: #31404c; --accent: #7cc4ee; --on-accent: #0d1a23;
+      --same: #f0a37a; --diff: #7fd3a4;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; text-wrap: balance; }
+  h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+  p { margin: 0 0 12px; max-width: 68ch; }
+  .muted { color: var(--muted); }
+  code, .value { font-family: ui-monospace, Consolas, "DejaVu Sans Mono", monospace;
+                 font-size: .875rem; overflow-wrap: anywhere; }
+
+  /* The two IDs */
+  .ids { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+         gap: 16px; margin: 24px 0; }
+  .id { background: var(--panel); border: 1px solid var(--line);
+        border-radius: 8px; padding: 16px; }
+  .id strong { display: block; }
+  .id .value { display: block; font-size: 1.25rem; color: var(--accent); margin: 4px 0; }
+  .id p { font-size: .875rem; margin: 0; }
+
+  /* Tables scroll inside their own box on narrow screens */
+  .scroll { overflow-x: auto; background: var(--panel);
+            border: 1px solid var(--line); border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 14px;
+           border-top: 1px solid var(--line); }
+  thead th { border-top: 0; font-size: .875rem; color: var(--muted); }
+  tbody th { font-weight: 600; width: 30%; min-width: 150px; }
+  tbody th small { display: block; font-weight: 400; color: var(--muted); }
+  tr.group th { background: var(--bg); color: var(--muted); font-size: .875rem; }
+  .same { color: var(--same); font-weight: 600; }
+  .diff { color: var(--diff); font-weight: 600; }
+
+  /* Controls */
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 16px 0; }
+  label { font-size: .875rem; }
+  label input { display: block; margin-top: 4px; }
+  input, button { font: inherit; color: inherit; }
+  input[type=text], input[type=file] { background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; padding: 8px 10px; max-width: 100%; }
+  button { border: 1px solid var(--accent); border-radius: 6px; padding: 8px 14px;
+           background: transparent; color: var(--accent); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>What your browser reveals</h1>
+  <p>This page read everything below without a cookie, a login or a permission prompt.
+     Any site you open can do the same, private window included.</p>
+  <p class="muted">Nothing here is sent anywhere. The page's own security policy blocks network requests.</p>
+
+  <p id="status" role="status">Reading signals...</p>
+
+  <div class="ids">
+    <div class="id"><strong>Full ID</strong><span class="value" id="fullId">...</span>
+      <p class="muted">Every signal hashed together. Changes when any one of them does.</p></div>
+    <div class="id"><strong>Core ID</strong><span class="value" id="coreId">...</span>
+      <p class="muted">Memory, touch, graphics, screen and timezone only. Meant to outlast browser updates.</p></div>
+  </div>
+
+  <h2>What a site can work out from it</h2>
+  <ul id="inferences"></ul>
+
+  <h2>Every signal</h2>
+  <div class="scroll"><table><tbody id="signals"></tbody></table></div>
+
+  <h2>Save this result</h2>
+  <p>The redacted copy removes the hashes, both IDs and the graphics strings. Use that one if you share it.</p>
+  <div class="controls">
+    <label>Name for this browser
+      <input type="text" id="label" maxlength="60" placeholder="chrome-normal"></label>
+    <button class="primary" id="save" disabled>Save full JSON</button>
+    <button id="saveRedacted" disabled>Save redacted JSON</button>
+  </div>
+
+  <h2>Compare</h2>
+  <p>Load a result saved from another browser. Add a second file to compare two saved
+     results instead of this browser.</p>
+  <div class="controls">
+    <label>Saved result <input type="file" id="fileA" accept=".json,application/json" disabled></label>
+    <label>Second result (optional) <input type="file" id="fileB" accept=".json,application/json" disabled></label>
+  </div>
+  <p id="diffStatus" role="status"></p>
+  <div class="scroll" id="diffBox" hidden>
+    <table>
+      <thead><tr><th>Signal</th><th id="nameA"></th><th id="nameB"></th><th>Result</th></tr></thead>
+      <tbody id="diff"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+'use strict';
+const VERSION = '1.2.0';
+const TOOL = 'browser-fingerprint-diff';
+const REDACTED = '[redacted]';
+const MAX_FILE_BYTES = 100000;
+
+/* ---------- Helpers ---------- */
+
+const $ = id => document.getElementById(id);
+
+// SHA-256 of a string or byte buffer, as hex.
+async function sha256(input) {
+  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Build an element with text. textContent only, never innerHTML, because
+// compared JSON files are untrusted input.
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+const show = value => value === null || value === undefined ? 'not exposed' : String(value);
+const media = query => matchMedia(query).matches;
+
+/* ---------- Rendering probes ---------- */
+
+// Canvas: text, color blending and curves go through the font rasterizer and
+// graphics stack, so the pixels differ between systems. Returns the encoded PNG
+// and the raw pixels, because a browser can alter one and not the other.
+function drawCanvas() {
+  const c = document.createElement('canvas');
+  c.width = 280; c.height = 60;
+  const x = c.getContext('2d');
+  x.textBaseline = 'top';
+  x.fillStyle = '#f60';
+  x.fillRect(120, 4, 70, 24);
+  x.fillStyle = '#069';
+  x.font = '15px Arial';
+  x.fillText('Cwm fjordbank glyphs vext quiz', 3, 8);
+  x.fillStyle = 'rgba(90, 190, 0, 0.65)';
+  x.font = '18px serif';
+  x.fillText('Fingerprint \u{1F50D}', 5, 28);
+  x.globalCompositeOperation = 'multiply';
+  x.fillStyle = 'rgb(255, 0, 255)';
+  x.beginPath();
+  x.arc(235, 30, 22, 0, Math.PI * 2);
+  x.fill();
+  return { png: c.toDataURL(), pixels: x.getImageData(0, 0, c.width, c.height).data };
+}
+
+// WebGL: GPU name, plus a set of driver limits.
+function readWebgl() {
+  const gl = document.createElement('canvas').getContext('webgl');
+  if (!gl) return { vendor: null, renderer: null, limits: null };
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  const limits = ['MAX_TEXTURE_SIZE', 'MAX_RENDERBUFFER_SIZE', 'MAX_VERTEX_ATTRIBS',
+    'MAX_VERTEX_UNIFORM_VECTORS', 'MAX_FRAGMENT_UNIFORM_VECTORS', 'MAX_VARYING_VECTORS',
+    'MAX_VIEWPORT_DIMS', 'ALIASED_LINE_WIDTH_RANGE', 'ALIASED_POINT_SIZE_RANGE']
+    .map(name => name + '=' + gl.getParameter(gl[name]));
+  return {
+    vendor: gl.getParameter(info ? info.UNMASKED_VENDOR_WEBGL : gl.VENDOR),
+    renderer: gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
+    limits: limits.concat(gl.getSupportedExtensions() || []).join('|')
+  };
+}
+
+// Audio: render a tone offline (silent) and hash the samples. Floating point
+// differences in the audio code show up in the result.
+async function renderAudio() {
+  const Ctx = window.OfflineAudioContext;
+  if (!Ctx) return null;
+  const ctx = new Ctx(1, 5000, 44100);
+  const osc = ctx.createOscillator();
+  const comp = ctx.createDynamicsCompressor();
+  osc.type = 'triangle';
+  osc.frequency.value = 10000;
+  osc.connect(comp);
+  comp.connect(ctx.destination);
+  osc.start(0);
+  const buffer = await ctx.startRendering();
+  return sha256(buffer.getChannelData(0));
+}
+
+// Fonts: a font is installed if naming it changes the text width compared with
+// the generic fallback alone.
+const FONT_CANDIDATES = [
+  'Aptos', 'Arial', 'Bahnschrift', 'Calibri', 'Cambria', 'Candara', 'Cascadia Code',
+  'Comic Sans MS', 'Consolas', 'Constantia', 'Corbel', 'Courier New', 'Franklin Gothic Medium',
+  'Gabriola', 'Georgia', 'Impact', 'Ink Free', 'Segoe UI', 'Segoe UI Variable', 'Sitka Text',
+  'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana', 'Webdings',
+  'Avenir', 'Futura', 'Geneva', 'Helvetica Neue', 'Hoefler Text', 'Menlo', 'Monaco', 'Optima',
+  'Cantarell', 'DejaVu Sans', 'Droid Sans', 'Fira Code', 'FreeSans', 'Hack', 'JetBrains Mono',
+  'Liberation Sans', 'Noto Sans', 'Noto Serif', 'Roboto', 'Source Code Pro', 'Ubuntu'
+];
+function detectFonts() {
+  const x = document.createElement('canvas').getContext('2d');
+  const sample = 'mmmmMMMMwwwwlliI10O&@';
+  const width = font => { x.font = '72px ' + font; return x.measureText(sample).width; };
+  const generics = ['monospace', 'serif', 'sans-serif'];
+  const base = generics.map(width);
+  return FONT_CANDIDATES.filter(name =>
+    generics.some((g, i) => width('"' + name + '", ' + g) !== base[i]));
+}
+
+/* ---------- Signal list ----------
+   key: name in the JSON      group/label/note: display text
+   core: part of the core ID  sensitive: removed from the redacted export */
+
+const SIGNALS = [
+  { key: 'userAgent', group: 'Browser and system', label: 'User agent' },
+  { key: 'platform', group: 'Browser and system', label: 'Platform' },
+  { key: 'osVersion', group: 'Browser and system', label: 'OS version hint', note: 'Client hints, Chromium only' },
+  { key: 'architecture', group: 'Browser and system', label: 'CPU architecture', note: 'Client hints, Chromium only' },
+  { key: 'browserVersion', group: 'Browser and system', label: 'Exact browser version', note: 'Client hints, Chromium only' },
+  { key: 'webdriver', group: 'Browser and system', label: 'Automation flag' },
+  { key: 'languages', group: 'Locale', label: 'Languages' },
+  { key: 'timezone', group: 'Locale', label: 'Timezone', note: 'A VPN does not change this', core: true },
+  { key: 'locale', group: 'Locale', label: 'Number and date locale' },
+  { key: 'cpuCores', group: 'Hardware', label: 'CPU threads', note: 'Some browsers randomize this' },
+  { key: 'deviceMemory', group: 'Hardware', label: 'Memory (GB)', note: 'Rounded by the browser', core: true },
+  { key: 'touch', group: 'Hardware', label: 'Touch points', core: true },
+  { key: 'gpuVendor', group: 'Hardware', label: 'Graphics vendor', core: true, sensitive: true },
+  { key: 'gpu', group: 'Hardware', label: 'Graphics renderer', core: true, sensitive: true },
+  { key: 'screen', group: 'Display', label: 'Screen size', core: true },
+  { key: 'pixelRatio', group: 'Display', label: 'Pixel ratio', note: 'Changes with page zoom' },
+  { key: 'availableScreen', group: 'Display', label: 'Usable screen', note: 'Gives away taskbar size' },
+  { key: 'colorDepth', group: 'Display', label: 'Color depth', core: true },
+  { key: 'colorGamut', group: 'Display', label: 'Color gamut' },
+  { key: 'hdr', group: 'Display', label: 'HDR' },
+  { key: 'canvas', group: 'Rendering', label: 'Canvas image hash', note: 'The PNG a page can export', sensitive: true },
+  { key: 'canvasPixels', group: 'Rendering', label: 'Canvas pixel hash', note: 'The raw pixels behind it', sensitive: true },
+  { key: 'canvasStable', group: 'Rendering', label: 'Canvas repeats exactly', note: 'No means noise is added per read' },
+  { key: 'webglLimits', group: 'Rendering', label: 'WebGL limits hash', sensitive: true },
+  { key: 'audio', group: 'Rendering', label: 'Audio hash', sensitive: true },
+  { key: 'fonts', group: 'Rendering', label: 'Fonts found', note: 'From a list of ' + FONT_CANDIDATES.length, sensitive: true },
+  { key: 'darkMode', group: 'Preferences', label: 'Dark mode' },
+  { key: 'reducedMotion', group: 'Preferences', label: 'Reduced motion' },
+  { key: 'globalPrivacyControl', group: 'Preferences', label: 'Global Privacy Control' }
+];
+
+/* ---------- Collection ---------- */
+
+// Run one probe. A probe that throws counts as "not exposed".
+async function attempt(fn) {
+  try { const v = await fn(); return v === undefined || v === '' ? null : v; }
+  catch { return null; }
+}
+
+async function collect() {
+  const nav = navigator;
+  const hints = await attempt(() => nav.userAgentData?.getHighEntropyValues(
+    ['platformVersion', 'architecture', 'bitness', 'fullVersionList'])) || {};
+  const webgl = await attempt(readWebgl) || {};
+  const canvas = await attempt(drawCanvas);
+  const canvasAgain = await attempt(drawCanvas);
+  const probes = {
+    userAgent: () => nav.userAgent,
+    platform: () => nav.platform,
+    osVersion: () => hints.platformVersion && (hints.platform + ' ' + hints.platformVersion),
+    architecture: () => hints.architecture && (hints.architecture + ' ' + hints.bitness + '-bit'),
+    // Chromium shuffles brand order and adds a decoy entry, so filter and sort.
+    browserVersion: () => hints.fullVersionList?.filter(b => !/not.*brand/i.test(b.brand))
+      .map(b => b.brand + ' ' + b.version).sort().join(', '),
+    webdriver: () => nav.webdriver,
+    languages: () => nav.languages.join(', '),
+    timezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
+    cpuCores: () => nav.hardwareConcurrency,
+    deviceMemory: () => nav.deviceMemory,
+    touch: () => nav.maxTouchPoints,
+    gpuVendor: () => webgl.vendor,
+    gpu: () => webgl.renderer,
+    screen: () => screen.width + 'x' + screen.height,
+    pixelRatio: () => devicePixelRatio,
+    availableScreen: () => screen.availWidth + 'x' + screen.availHeight,
+    colorDepth: () => screen.colorDepth,
+    colorGamut: () => ['rec2020', 'p3', 'srgb'].find(g => media('(color-gamut: ' + g + ')')),
+    hdr: () => media('(dynamic-range: high)'),
+    canvas: () => canvas && sha256(canvas.png),
+    canvasPixels: () => canvas && sha256(canvas.pixels),
+    canvasStable: () => canvas && canvasAgain && canvas.png === canvasAgain.png,
+    webglLimits: () => webgl.limits && sha256(webgl.limits),
+    audio: renderAudio,
+    fonts: () => detectFonts().join(', '),
+    darkMode: () => media('(prefers-color-scheme: dark)'),
+    reducedMotion: () => media('(prefers-reduced-motion: reduce)'),
+    globalPrivacyControl: () => nav.globalPrivacyControl
+  };
+  const signals = {};
+  for (const s of SIGNALS) signals[s.key] = await attempt(probes[s.key]);
+
+  const idFor = list => sha256(JSON.stringify(list.map(s => [s.key, signals[s.key]])));
+  return {
+    tool: TOOL, version: VERSION, label: 'this browser', redacted: false,
+    fullId: await idFor(SIGNALS),
+    coreId: await idFor(SIGNALS.filter(s => s.core)),
+    signals
+  };
+}
+
+/* ---------- Plain-language conclusions ----------
+   Only statements the collected values support. */
+
+function infer(s) {
+  const out = [];
+  const winMajor = /^Windows (\d+)/.exec(s.osVersion || '');
+  // Microsoft documents platformVersion 13 and up as Windows 11.
+  if (winMajor && Number(winMajor[1]) >= 13) {
+    out.push('You are on Windows 11, even though the user agent says Windows NT 10.0.');
+  }
+  if (s.gpu) out.push('Your graphics hardware reports as: ' + s.gpu);
+  const [w, h] = s.screen.split('x').map(Number);
+  out.push('Your panel is about ' + Math.round(w * s.pixelRatio) + ' x ' +
+    Math.round(h * s.pixelRatio) + ' physical pixels, if page zoom is 100%.');
+  if (s.touch > 0) out.push('You have a touchscreen that tracks ' + s.touch + ' points.');
+  if (s.timezone) out.push('Your clock is set to ' + s.timezone +
+    '. If your IP address is somewhere else, that mismatch suggests a VPN or proxy.');
+  if (s.canvasStable === false) out.push('Your browser adds noise to canvas reads. That is a defense, and also a signal.');
+  return out;
+}
+
+/* ---------- Display ---------- */
+
+function signalHeader(s) {
+  const th = el('th', s.label);
+  th.scope = 'row';
+  if (s.note) th.append(el('small', s.note));
+  return th;
+}
+
+// Shared by both tables: one heading row per group, then the rows.
+function fillTable(tbody, columns, buildRow) {
+  tbody.replaceChildren();
+  let group = '';
+  for (const s of SIGNALS) {
+    if (s.group !== group) {
+      group = s.group;
+      const row = el('tr', undefined, 'group');
+      const th = el('th', group);
+      th.colSpan = columns;
+      row.append(th);
+      tbody.append(row);
+    }
+    const row = el('tr');
+    row.append(signalHeader(s), ...buildRow(s));
+    tbody.append(row);
+  }
+}
+
+function render(result) {
+  $('fullId').textContent = result.fullId.slice(0, 16);
+  $('coreId').textContent = result.coreId.slice(0, 16);
+  $('inferences').replaceChildren(...infer(result.signals).map(t => el('li', t)));
+  fillTable($('signals'), 2, s => [el('td', show(result.signals[s.key]), 'value')]);
+  const exposed = SIGNALS.filter(s => result.signals[s.key] !== null).length;
+  $('status').textContent = exposed + ' of ' + SIGNALS.length + ' signals were readable.';
+}
+
+/* ---------- Export ---------- */
+
+function redact(result) {
+  const copy = structuredClone(result);
+  copy.redacted = true;
+  copy.fullId = copy.coreId = REDACTED;
+  for (const s of SIGNALS) {
+    if (s.sensitive && copy.signals[s.key] !== null) copy.signals[s.key] = REDACTED;
+  }
+  return copy;
+}
+
+function download(result) {
+  const label = $('label').value.trim() || 'browser';
+  const blob = new Blob([JSON.stringify({ ...result, label }, null, 2)], { type: 'application/json' });
+  const a = el('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'fingerprint-' + label.replace(/[^\w.-]+/g, '-') +
+    (result.redacted ? '-redacted' : '') + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- Compare ---------- */
+
+// Load a saved result and reject anything that is not one.
+async function load(file) {
+  if (file.size > MAX_FILE_BYTES) throw new Error(file.name + ' is too large to be a saved result.');
+  let data;
+  try { data = JSON.parse(await file.text()); }
+  catch { throw new Error(file.name + ' is not valid JSON.'); }
+  if (data?.tool !== TOOL || !data.signals || typeof data.signals !== 'object') {
+    throw new Error(file.name + ' was not saved by this page.');
+  }
+  return data;
+}
+
+function compare(a, b) {
+  let same = 0, comparable = 0;
+  $('nameA').textContent = show(a.label);
+  $('nameB').textContent = show(b.label);
+  fillTable($('diff'), 4, s => {
+    const va = a.signals[s.key] ?? null, vb = b.signals[s.key] ?? null;
+    let verdict = 'Not comparable', cls = 'muted';
+    // A signal missing from a file means an older version saved it, not a difference.
+    const recorded = s.key in a.signals && s.key in b.signals;
+    if (recorded && va !== REDACTED && vb !== REDACTED && !(va === null && vb === null)) {
+      comparable++;
+      if (va === vb) { same++; verdict = 'Same'; cls = 'same'; }
+      else { verdict = 'Different'; cls = 'diff'; }
+    }
+    return [el('td', show(va), 'value'), el('td', show(vb), 'value'), el('td', verdict, cls)];
+  });
+  // Compare the core signals themselves, not the saved IDs. That still works
+  // for files saved by an older version, and it names what changed.
+  const coreSignals = SIGNALS.filter(s => s.core);
+  const value = (r, s) => r.signals[s.key] ?? null;
+  const hidden = coreSignals.some(s => value(a, s) === REDACTED || value(b, s) === REDACTED);
+  const changed = coreSignals.filter(s => value(a, s) !== value(b, s)).map(s => s.label);
+  const core = hidden ? 'Some core signals are redacted, so they cannot be fully compared.'
+    : changed.length === 0 ? 'All core signals match, so a site could link these two browsers.'
+    : 'Core signals that differ: ' + changed.join(', ') + '. That does not prove these are different machines.';
+  $('diffStatus').textContent = same + ' of ' + comparable + ' comparable signals are the same. ' + core;
+  $('diffBox').hidden = false;
+}
+
+/* ---------- Start ---------- */
+
+async function main() {
+  if (!window.crypto?.subtle) {
+    $('status').textContent = 'SHA-256 is unavailable here. Open this page from a local file, https:// or localhost.';
+    return;
+  }
+  const current = await collect();
+  render(current);
+  $('save').onclick = () => download(current);
+  $('saveRedacted').onclick = () => download(redact(current));
+
+  const update = async () => {
+    const [a, b] = [$('fileA').files[0], $('fileB').files[0]];
+    $('diffBox').hidden = true;
+    $('diffStatus').textContent = '';
+    if (!a && !b) return;
+    try {
+      const loaded = await Promise.all([a, b].filter(Boolean).map(load));
+      compare(loaded.length === 2 ? loaded[0] : current, loaded.at(-1));
+    } catch (err) { $('diffStatus').textContent = err.message; }
+  };
+  $('fileA').onchange = $('fileB').onchange = update;
+  for (const id of ['save', 'saveRedacted', 'fileA', 'fileB']) $(id).disabled = false;
+}
+main().catch(err => { $('status').textContent = 'Could not finish: ' + err.message; });
+</script>
+</body>
+</html>
